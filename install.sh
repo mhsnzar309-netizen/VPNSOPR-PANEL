@@ -116,43 +116,21 @@ download() {
   echo "Downloading $2 from ${host%%/*} ..." >&2
   curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time "$3" "$1" -o "$2"
 }
-# Verified main push, fast.yml run 49863414583. Used when API access fails.
-known_bundle() {
-  case "$arch" in
-    amd64) id=17030172076; digest=sha256:c8ca2b44677b7a0ad4ec276b0009b4f999526f77b580a53c1e0f39bc0613ada2 ;;
-    arm64) id=17030880015; digest=sha256:d7714118201abdeb414f6bdee5291b7ba978d9f7903e9259deb849b2e9faf047 ;;
-  esac
-}
-latest_bundle() {
-  local run
-  download "https://api.github.com/repos/$repo/actions/workflows/fast.yml/runs?branch=main&status=success&event=push&per_page=1" run.json 30 || return 1
-  run=$(python3 -c 'import json; print(int(json.load(open("run.json"))["workflow_runs"][0]["id"]))') || return 1
-  download "https://api.github.com/repos/$repo/actions/runs/$run/artifacts" info.json 30 || return 1
-  read -r id digest < <(python3 - "$arch" <<'PY'
-import json,sys
-for entry in json.load(open("info.json"))["artifacts"]:
-    if entry["name"]=="linux-"+sys.argv[1] and not entry["expired"]:
-        print(int(entry["id"]),entry["digest"])
-        break
-PY
-  ) || return 1
-  [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[a-f0-9]{64}$ ]]
-}
+# ZIPs from fast.yml run 49863414583. Update the commit and both hashes together.
 prepare_bundle() {
-  local id digest
+  local digest ref=dcd05d759839ccb1fc99b68b18932c5c89b2cf74
   cd "$tmp"
-  if [[ -n ${VPNSOPR_BUNDLE:-} || ${VPNSOPR_PINNED:-0} == 1 ]]; then
-    known_bundle
-  elif ! latest_bundle; then
-    echo 'GitHub metadata unavailable. Trying verified build 49863414583.' >&2
-    known_bundle
-  fi
+  case "$arch" in
+    amd64) digest=sha256:c8ca2b44677b7a0ad4ec276b0009b4f999526f77b580a53c1e0f39bc0613ada2 ;;
+    arm64) digest=sha256:d7714118201abdeb414f6bdee5291b7ba978d9f7903e9259deb849b2e9faf047 ;;
+    *) return 1 ;;
+  esac
   if [[ -n ${VPNSOPR_BUNDLE:-} ]]; then
     [[ $VPNSOPR_BUNDLE == /* && -f $VPNSOPR_BUNDLE ]] || { echo 'Expected absolute ZIP file path.' >&2; return 1; }
     cp -- "$VPNSOPR_BUNDLE" app.zip
   else
-    download "https://nightly.link/$repo/actions/artifacts/$id.zip" app.zip 300 ||
-      download "https://nightly.link/$repo/workflows/fast.yml/main/linux-$arch.zip" app.zip 300 || {
+    download "https://raw.githubusercontent.com/$repo/$ref/linux-$arch.zip" app.zip 300 ||
+      download "https://github.com/$repo/raw/$ref/linux-$arch.zip" app.zip 300 || {
         echo "Download failed. See README for local linux-$arch.zip installation." >&2
         return 1
       }
