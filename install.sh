@@ -3,12 +3,25 @@ set -Eeuo pipefail
 umask 077
 [[ $EUID == 0 ]] || { echo 'Run with sudo bash'; exit 1; }
 source /etc/os-release
-[[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 ) ]] || { echo 'Requires Ubuntu 22.04 or 24.04'; exit 1; }
+[[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 || $VERSION_ID == 26.04 ) ]] || { echo 'Requires Ubuntu 22.04, 24.04 or 26.04'; exit 1; }
 root=/opt/vpnsopr
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y ca-certificates git openssl curl iproute2 wireguard-tools iputils-ping
-if ! command -v docker >/dev/null; then apt-get install -y docker.io; fi
+if ! command -v docker >/dev/null; then
+  packages=(docker.io)
+  if [[ $VERSION_ID == 26.04 ]]; then
+    packages+=(docker-cli docker-buildx)
+  fi
+  apt-get install -y "${packages[@]}"
+fi
+if [[ $VERSION_ID == 26.04 ]] && ! docker buildx version >/dev/null 2>&1; then
+  if dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null | grep -q 'install ok installed'; then
+    apt-get install -y docker-buildx-plugin
+  else
+    apt-get install -y docker-buildx
+  fi
+fi
 systemctl enable --now docker
 mkdir -p "$root"
 cd "$root"

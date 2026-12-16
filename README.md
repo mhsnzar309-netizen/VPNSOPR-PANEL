@@ -4,7 +4,7 @@
 
 ## نصب تک‌دستوری روی VPS
 
-روی Ubuntu 22.04 یا 24.04 با دسترسی sudo و اینترنت اجرا کنید.
+روی Ubuntu 22.04، 24.04 یا 26.04 با دسترسی sudo و اینترنت اجرا کنید.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mhsnzar309-netizen/VPNSOPR-PANEL/main/install.sh | sudo bash
@@ -159,3 +159,11 @@ npm run build
 ## زبان
 
 مستندات آغازین فارسی است. رابط نسخهٔ آغازین فارسی و RTL است؛ زبان انگلیسی و سایر صفحات مدیریتی در فازهای بعدی اضافه می‌شوند.
+
+## تصاویر پنل
+
+تصاویر از اجرای محلی پنل با یک نود و بدون تونل فعال گرفته شده‌اند. شناسه و نام میزبان پنهان شده‌اند. اعداد روی داشبورد مصرف کل نود را نشان می‌دهند.
+
+[ورود](docs/screens/login.png) · [تم تیره](docs/screens/dark.png) · [تم روشن](docs/screens/light.png) · [ساخت تونل](docs/screens/tunnel.png) · [Xray و دستیار](docs/screens/studio.png)
+
+![داشبورد](docs/screens/dark.png)
