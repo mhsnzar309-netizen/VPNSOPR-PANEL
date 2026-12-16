@@ -1,0 +1,29 @@
+name: Publish verified Linux archives for raw downloads
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-bundles.yml']
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the two original ZIPs and create a separate download branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17030172076/zip" > linux-amd64.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17030880015/zip" > linux-arm64.zip
+          sha256sum -c <<'HASHES'
+          c8ca2b44677b7a0ad4ec276b0009b4f999526f77b580a53c1e0f39bc0613ada2  linux-amd64.zip
+          d7714118201abdeb414f6bdee5291b7ba978d9f7903e9259deb849b2e9faf047  linux-arm64.zip
+          HASHES
+          git init -b bundles-49863414583
+          git add linux-amd64.zip linux-arm64.zip
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Verified VPNSOPR Linux packages from run 49863414583'
+          gh auth setup-git
+          git push "https://github.com/$GITHUB_REPOSITORY.git" HEAD:refs/heads/bundles-49863414583
