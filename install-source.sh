@@ -6,6 +6,46 @@ source /etc/os-release
 [[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 || $VERSION_ID == 26.04 ) ]] || { echo 'Requires Ubuntu 22.04, 24.04 or 26.04'; exit 1; }
 root=/opt/vpnsopr
 export DEBIAN_FRONTEND=noninteractive
+mkdir -p "$root"
+cd "$root"
+command -v flock >/dev/null || { echo 'Missing flock. Install util-linux.' >&2; exit 1; }
+exec 9>>install.lock
+report_installers() {
+  local fd pid
+  echo 'Processes with install.lock open (PID, parent, elapsed, state, name):' >&2
+  for fd in /proc/[0-9]*/fd/*; do
+    [[ "$fd" -ef "$root/install.lock" ]] || continue
+    pid=${fd#/proc/}
+    pid=${pid%%/*}
+    [[ "$pid" != "$$" ]] || continue
+    ps -p "$pid" -o pid=,ppid=,etime=,stat=,comm= >&2 || true
+  done
+}
+if flock -n -E 75 9; then
+  :
+else
+  rc=$?
+  [[ $rc == 75 ]] || { echo "flock failed ($rc)" >&2; exit "$rc"; }
+  if [[ -s cert/ca.crt ]] && curl --max-time 3 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz >/dev/null 2>&1; then
+    echo 'Existing panel API is responding on HTTPS port 8443. Installer lock is busy. No changes made.'
+    [[ ! -s login ]] || echo 'Admin token: sudo cat /opt/vpnsopr/login'
+    exit 0
+  fi
+  report_installers
+  echo 'Waiting up to 45 seconds for the existing installer lock...' >&2
+  flock -w 45 -E 75 9 || {
+    rc=$?
+    if [[ $rc == 75 ]]; then
+      echo 'Lock still busy. Do not remove install.lock.' >&2
+      report_installers
+    else
+      echo "flock failed ($rc)" >&2
+    fi
+    exit "$rc"
+  }
+fi
+# Bash saves the open lock descriptor for the group and closes it on exec.
+{
 apt-get update -qq
 apt-get install -y ca-certificates git openssl curl iproute2 wireguard-tools iputils-ping
 if ! command -v docker >/dev/null; then
@@ -23,10 +63,6 @@ if [[ $VERSION_ID == 26.04 ]] && ! docker buildx version >/dev/null 2>&1; then
   fi
 fi
 systemctl enable --now docker
-mkdir -p "$root"
-cd "$root"
-exec 9>install.lock
-flock -n 9 || exit 1
 if [[ ! -d src ]]; then
   git clone --depth=1 https://github.com/mhsnzar309-netizen/VPNSOPR-PANEL.git src
 fi
@@ -111,3 +147,4 @@ openssl x509 -in cert/panel.crt -noout -fingerprint -sha256
 echo 'Admin token: sudo cat /opt/vpnsopr/login'
 sed -n 's/^ADMIN_API_TOKEN=//p' master.env >login
 if [[ -t 1 ]]; then cat login; fi
+} 9>&-

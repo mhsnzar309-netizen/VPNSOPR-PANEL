@@ -13,11 +13,47 @@ case "$arch" in
   amd64|arm64) ;;
   *) echo "Requires amd64 or arm64"; exit 1 ;;
 esac
+
 mkdir -p "$root"
 cd "$root"
-exec 9>install.lock
-flock -n 9 || { echo 'Another installation is running'; exit 1; }
-
+command -v flock >/dev/null || { echo 'Missing flock. Install util-linux.' >&2; exit 1; }
+exec 9>>install.lock
+report_installers() {
+  local fd pid
+  echo 'Processes with install.lock open (PID, parent, elapsed, state, name):' >&2
+  for fd in /proc/[0-9]*/fd/*; do
+    [[ "$fd" -ef "$root/install.lock" ]] || continue
+    pid=${fd#/proc/}
+    pid=${pid%%/*}
+    [[ "$pid" != "$$" ]] || continue
+    ps -p "$pid" -o pid=,ppid=,etime=,stat=,comm= >&2 || true
+  done
+}
+if flock -n -E 75 9; then
+  :
+else
+  rc=$?
+  [[ $rc == 75 ]] || { echo "flock failed ($rc)" >&2; exit "$rc"; }
+  if [[ -s cert/ca.crt ]] && curl --max-time 3 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz >/dev/null 2>&1; then
+    echo 'Existing panel API is responding on HTTPS port 8443. Installer lock is busy. No changes made.'
+    [[ ! -s login ]] || echo 'Admin token: sudo cat /opt/vpnsopr/login'
+    exit 0
+  fi
+  report_installers
+  echo 'Waiting up to 45 seconds for the existing installer lock...' >&2
+  flock -w 45 -E 75 9 || {
+    rc=$?
+    if [[ $rc == 75 ]]; then
+      echo 'Lock still busy. Do not remove install.lock.' >&2
+      report_installers
+    else
+      echo "flock failed ($rc)" >&2
+    fi
+    exit "$rc"
+  }
+fi
+# Bash saves the open lock descriptor for the group and closes it on exec.
+{
 show_panel() {
   local address
   address=$(ip -4 -o addr show scope global | awk 'NR==1{split($4,a,"/"); print a[1]}')
@@ -238,3 +274,4 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now vpnsopr-master
 show_panel
+} 9>&-
