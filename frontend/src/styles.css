@@ -235,3 +235,16 @@ select.input { appearance: auto; }
   .stat-label { font-size: 9px; }
   .traffic-values { gap: 20px; }
 }
+.studio{max-width:940px;color:var(--text);background:var(--bg);min-height:100vh}
+.studio .panel-card{margin:14px 0;padding:20px;line-height:1.9;overflow-wrap:anywhere}
+.studio summary{cursor:pointer;font-weight:bold}
+.studio p{color:var(--muted);font-size:14px}
+.studio input,.studio select,.studio textarea{background:var(--bg);border:1px solid var(--line);border-radius:9px;color:var(--text);padding:12px;width:100%;margin:6px 0;min-width:0}
+.studio button{background:var(--accent2);border:none;color:white;border-radius:8px;padding:9px 15px;margin:6px;font-size:14px}
+.studio pre{overflow:auto}
+.studio textarea[dir=ltr]{font:14px/1.6 monospace}
+.toast{z-index:45}
+.traffic-values{flex-wrap:wrap}
+@media(max-width:720px){.nav-list{grid-template-columns:repeat(5,1fr)}}
+.mobile-exit{display:none}
+@media(max-width:720px){.mobile-exit{display:grid;position:fixed;left:12px;bottom:72px;z-index:12}}

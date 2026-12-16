@@ -342,7 +342,9 @@ func Create(ctx context.Context, runner Runner, t Tunnel) (Link, error) {
 			binary = "bridge"
 		}
 		if _, err := runner.Run(ctx, binary, args...); err != nil {
-			_, _ = runner.Run(ctx, "ip", "link", "delete", "dev", t.Name)
+			if i > 0 {
+				_, _ = runner.Run(context.WithoutCancel(ctx), "ip", "link", "delete", "dev", t.Name)
+			}
 			return Link{}, fmt.Errorf("tunnel configuration failed at step %d", i+1)
 		}
 		if t.Type == "wireguard" && i == 0 {

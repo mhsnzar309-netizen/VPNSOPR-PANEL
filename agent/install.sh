@@ -18,7 +18,7 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 chmod 0600 "$ENV_FILE"
-install -d -m 0750 /usr/local/lib/vpnsopr /etc/systemd/system
+install -d -m 0750 /usr/local/lib/vpnsopr
 install -m 0750 "$SOURCE_BIN" /usr/local/lib/vpnsopr/vpnsopr-agent
 cat >/etc/systemd/system/vpnsopr-agent.service <<'UNIT'
 [Unit]

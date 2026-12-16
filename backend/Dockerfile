@@ -1,7 +1,7 @@
 FROM node:22-alpine AS frontend-build
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+RUN --mount=type=secret,id=ca if [ -f /run/secrets/ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/ca; fi; npm ci --no-audit
 COPY frontend/ ./
 RUN npm run build
 
@@ -13,7 +13,7 @@ COPY backend/pyproject.toml ./
 COPY backend/app ./app
 COPY backend/migrations ./migrations
 COPY backend/alembic.ini ./
-RUN pip install --no-cache-dir .
+RUN --mount=type=secret,id=ca if [ -f /run/secrets/ca ]; then export PIP_CERT=/run/secrets/ca; fi; pip install --no-cache-dir .
 COPY --from=frontend-build /frontend/dist ./app/static
 
 EXPOSE 8000

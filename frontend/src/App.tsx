@@ -1,3 +1,4 @@
+import Studio from './Studio'
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
 
 type NodeRecord = {
@@ -44,7 +45,7 @@ type RouteRecord = {
   metric: number
 }
 
-type Page = 'overview' | 'nodes' | 'tunnels' | 'routing'
+type Page = 'studio' | 'overview' | 'nodes' | 'tunnels' | 'routing'
 
 const tunnelLabels: Record<string, string> = {
   wireguard: 'WireGuard', gre: 'GRE', ipip: 'IPIP', sit: 'SIT',
@@ -132,7 +133,7 @@ export default function App() {
     try {
       const data = await request<NodeRecord[]>(accessToken, '/api/v1/nodes')
       setNodes(data)
-      setSelectedNode((current) => data.some((node) => node.id === current) ? current : (data[0]?.id || ''))
+      setSelectedNode((current) => data.some((node) => node.enabled && node.id === current) ? current : (data.find(n=>n.enabled)?.id || ''))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'دریافت Nodeها ناموفق بود')
       setNodes([])
@@ -176,7 +177,7 @@ export default function App() {
     finally { setBusy(false) }
   }, [token, selectedNode])
 
-  useEffect(() => { if (token) void loadNodes(token) }, [token, loadNodes])
+  useEffect(() => { if (token && !token.startsWith("rs_")) void loadNodes(token) }, [token, loadNodes])
   useEffect(() => { if (selectedNode) void loadTunnels(selectedNode) }, [selectedNode, loadTunnels])
   useEffect(() => { if (selectedNode) void loadMetrics(selectedNode) }, [selectedNode, loadMetrics])
   useEffect(() => { if (page === 'routing' && selectedNode) void loadRoutes(selectedNode) }, [page, selectedNode, loadRoutes])
@@ -193,9 +194,12 @@ export default function App() {
   }, [token, nodes])
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('vpnsopr-theme', theme) }, [theme])
 
-  function signIn(event: FormEvent) {
+  async function signIn(event: FormEvent) {
     event.preventDefault()
     if (!draftToken.trim()) { setError('توکن مدیر را وارد کنید'); return }
+    try { await request(draftToken.trim(), '/api/v1/studio') }
+    catch {setError('توکن نامعتبر است یا سرور در دسترس نیست');return}
+    setDraftToken('')
     sessionStorage.setItem('vpnsopr-admin-token', draftToken.trim())
     setToken(draftToken.trim())
     setError('')
@@ -203,7 +207,7 @@ export default function App() {
 
   function signOut() {
     sessionStorage.removeItem('vpnsopr-admin-token')
-    setToken(''); setNodes([]); setTunnels([]); setSelectedNode(''); setPage('overview')
+    window.location.reload(); setToken(''); setNodes([]); setTunnels([]); setSelectedNode(''); setPage('overview')
   }
 
   async function createNode(event: FormEvent) {
@@ -258,6 +262,14 @@ export default function App() {
       await loadTunnels(selectedNode)
     } catch (err) { setError(err instanceof Error ? err.message : 'ساخت تونل ناموفق بود') }
     finally { setBusy(false) }
+  }
+
+  async function checkLink(name:string){
+    setBusy(true);setError('')
+    try {
+      const r=await request<{peer_status:string,rx_mbps:number,tx_mbps:number}>(token,'/api/v1/nodes/'+selectedNode+'/tunnels/'+name+'/check',{method:'POST'})
+      setNotice(name+' · '+(r.peer_status==='reachable'?'همتا پاسخ داد':r.peer_status==='unsupported'?'نیاز به IPv4 خصوصی /30 یا /31':'پاسخ تأیید نشد')+' · ترافیک جاری RX '+r.rx_mbps.toFixed(3)+' / TX '+r.tx_mbps.toFixed(3)+' Mbps')
+    }catch(e){setError(String(e))}finally{setBusy(false)}
   }
 
   async function deleteTunnel(tunnel: TunnelRecord) {
@@ -325,6 +337,7 @@ export default function App() {
     </main>
   }
 
+  if(token.startsWith('rs_'))return <Studio token={token} node="" exit={signOut} refresh={()=>{}}/>
   const filteredNodes = nodes.filter((node) => `${node.name} ${node.agent_url}`.toLowerCase().includes(query.toLowerCase()))
   const totalRx = tunnels.reduce((sum, item) => sum + (item.rx_bytes || 0), 0)
   const totalTx = tunnels.reduce((sum, item) => sum + (item.tx_bytes || 0), 0)
@@ -334,7 +347,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><span>V</span><i /></div><div><b>VPNSOPR</b><small>ULTIMATE</small></div><span className="version">CORE</span></div>
       <div className="workspace-label">مدیریت شبکه</div>
       <nav className="nav-list" aria-label="منوی اصلی">
-        {([['overview', 'نمای کلی', 'overview'], ['nodes', 'سرورها', 'nodes'], ['tunnels', 'تونل‌ها', 'tunnels'], ['routing', 'مسیریابی', 'tunnels']] as [Page, string, string][]).map(([key, label, icon]) =>
+        {([['overview', 'نمای کلی', 'overview'], ['nodes', 'سرورها', 'nodes'], ['tunnels', 'تونل‌ها', 'tunnels'], ['routing', 'مسیریابی', 'tunnels'], ['studio','Xray و AI','arrow']] as [Page, string, string][]).map(([key, label, icon]) =>
           <button key={key} className={`nav-item ${page === key ? 'active' : ''}`} onClick={() => { setPage(key); setError('') }}><Icon name={icon} /><span>{label}</span>{key === 'nodes' && <span className="nav-count">{nodes.length}</span>}</button>
         )}
       </nav>
@@ -349,11 +362,12 @@ export default function App() {
     </aside>
 
     <main className="main-panel">
+      <button className="icon-button mobile-exit" aria-label="خروج" onClick={signOut}><Icon name="logout"/></button>
       <header className="topbar">
         <div className="mobile-brand"><div className="brand-mark"><span>V</span><i /></div><b>VPNSOPR</b></div>
-        <div className="breadcrumbs"><span>شبکه</span><Icon name="chevron" /><b>{page === 'overview' ? 'نمای کلی' : page === 'nodes' ? 'سرورها' : page === 'tunnels' ? 'مدیریت تونل' : 'مسیریابی'}</b></div>
+        <div className="breadcrumbs"><span>شبکه</span><Icon name="chevron" /><b>{page === 'overview' ? 'نمای کلی' : page === 'nodes' ? 'سرورها' : page === 'tunnels' ? 'مدیریت تونل' : page === 'studio' ? 'Xray و AI' : 'مسیریابی'}</b></div>
         <div className="top-actions">
-          <label className="search-box"><Icon name="search" /><input aria-label="جست‌وجو" placeholder="جست‌وجوی Node..." value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>/</kbd></label>
+          <label className="search-box"><Icon name="search" /><input aria-label="جست‌وجو" placeholder="جست‌وجوی Node..." value={query} onChange={(event) => setQuery(event.target.value)} /></label>
           <button className="icon-button" title="به‌روزرسانی" onClick={() => { void loadNodes(); if (selectedNode) { void loadTunnels(selectedNode); void loadMetrics(selectedNode); if (page === 'routing') void loadRoutes(selectedNode) } }}><Icon name="refresh" /></button>
           <div className="admin-chip"><span className="avatar">A</span><span><b>مدیر</b><small>دسترسی کامل</small></span></div>
         </div>
@@ -361,6 +375,7 @@ export default function App() {
 
       {(error || notice) && <div className={`toast ${error ? 'danger' : 'success'}`} role="status"><span>{error || notice}</span><button onClick={() => { setError(''); setNotice('') }}>×</button></div>}
 
+      {page === 'studio' && <><div className="tunnel-toolbar"><select className="input node-select" value={selectedNode} onChange={e=>setSelectedNode(e.target.value)}>{nodes.filter(n=>n.enabled).map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select></div><Studio key={selectedNode} token={token} node={selectedNode} exit={signOut} refresh={(name)=>{void loadTunnels();void checkLink(name)}}/></>}
       {page === 'overview' && <section className="content">
         <div className="page-heading"><div><div className="eyebrow">وضعیت زیرساخت</div><h1>نمای کلی شبکه</h1><p>وضعیت واقعی Nodeها و تونل‌های ثبت‌شده در Master</p></div><button className="button primary" onClick={() => { setNodeDialog(true); setIssuedToken('') }}><Icon name="plus" /> افزودن Node</button></div>
         <div className="stat-grid">
@@ -373,7 +388,7 @@ export default function App() {
         <div className="section-heading"><div><h2>Nodeهای ثبت‌شده</h2><p>انتخاب Node برای مشاهدهٔ تونل‌های کرنل</p></div><button className="text-button" onClick={() => setPage('nodes')}>همهٔ سرورها <Icon name="chevron" /></button></div>
         <div className="panel-card table-wrap">
           <table><thead><tr><th>سرور</th><th>آدرس Agent</th><th>وضعیت Master</th><th>شناسه</th><th /></tr></thead>
-            <tbody>{nodes.slice(0, 6).map((node) => <tr key={node.id}>
+            <tbody>{filteredNodes.slice(0, 6).map((node) => <tr key={node.id}>
               <td><div className="node-name"><span className={`server-glyph ${unreachable.includes(node.id) ? 'offline' : ''}`}><Icon name="nodes" /></span><span><b>{node.name}</b><small>Linux Node</small></span></div></td>
               <td className="mono">{node.agent_url.replace(/^https:\/\//, '')}</td>
               <td><span className={`status-pill ${node.enabled ? 'online' : 'muted'}`}><i />{node.enabled ? 'مجاز' : 'لغوشده'}</span>{unreachable.includes(node.id) && <span className="status-pill muted"><i />Agent در دسترس نیست</span>}</td>
@@ -406,7 +421,7 @@ export default function App() {
         <div className="tunnel-toolbar"><label className="field-label">Node فعال</label><select className="input node-select" value={selectedNode} onChange={(event) => setSelectedNode(event.target.value)}><option value="">Node را انتخاب کنید</option>{nodes.filter((node) => node.enabled).map((node) => <option value={node.id} key={node.id}>{node.name} — {node.agent_url}</option>)}</select><button className="icon-button" onClick={() => void loadTunnels()} disabled={!selectedNode}><Icon name="refresh" /></button></div>
         {selected && !selected.enabled && <div className="notice-bar">دسترسی این Node در Master لغو شده است.</div>}
         <div className="panel-card table-wrap tunnel-table"><table><thead><tr><th>اینترفیس</th><th>فناوری</th><th>وضعیت</th><th>MTU</th><th>دریافت RX</th><th>ارسال TX</th><th /></tr></thead><tbody>
-          {tunnels.filter((tunnel) => `${tunnel.name} ${tunnel.type}`.toLowerCase().includes(query.toLowerCase())).map((tunnel) => <tr key={tunnel.name}><td className="mono strong-cell">{tunnel.name}</td><td><span className="type-chip">{tunnelLabels[tunnel.type] || tunnel.type}</span></td><td><span className={`status-pill ${tunnel.state === 'UP' || tunnel.flags?.includes('UP') ? 'online' : 'muted'}`}><i/>{tunnel.state || (tunnel.flags?.includes('UP') ? 'UP' : 'DOWN')}</span></td><td className="mono">{tunnel.mtu}</td><td className="mono">{bytes(tunnel.rx_bytes)}</td><td className="mono">{bytes(tunnel.tx_bytes)}</td><td><button className="icon-button danger-button" title="حذف تونل" onClick={() => void deleteTunnel(tunnel)}><Icon name="trash" /></button></td></tr>)}
+          {tunnels.filter((tunnel) => `${tunnel.name} ${tunnel.type}`.toLowerCase().includes(query.toLowerCase())).map((tunnel) => <tr key={tunnel.name}><td className="mono strong-cell">{tunnel.name}</td><td><span className="type-chip">{tunnelLabels[tunnel.type] || tunnel.type}</span></td><td><span className={`status-pill ${tunnel.state === 'UP' || tunnel.flags?.includes('UP') ? 'online' : 'muted'}`}><i/>{tunnel.state || (tunnel.flags?.includes('UP') ? 'UP' : 'DOWN')}</span></td><td className="mono">{tunnel.mtu}</td><td className="mono">{bytes(tunnel.rx_bytes)}</td><td className="mono">{bytes(tunnel.tx_bytes)}</td><td><button className="button secondary" disabled={busy} onClick={()=>void checkLink(tunnel.name)}>بررسی لینک</button><button className="icon-button danger-button" title="حذف تونل" onClick={() => void deleteTunnel(tunnel)}><Icon name="trash" /></button></td></tr>)}
           {tunnels.length === 0 && <tr><td colSpan={7}><EmptyState title={selectedNode ? 'تونلی گزارش نشده' : 'Node انتخاب نشده'} text={selectedNode ? 'اگر Agent متصل باشد، این صفحه فهرست واقعی interfaceهای تونل را نشان می‌دهد.' : 'Node ثبت‌شده را انتخاب کنید.'} action={selectedNode ? 'ساخت تونل' : undefined} onAction={() => setTunnelDialog(true)} /></td></tr>}
         </tbody></table>{busy && <div className="table-loading">در حال خواندن Agent...</div>}</div>
         <div className="footnote">حذف تونل، interface را از کرنل Node حذف می‌کند. قبل از اجرا مسیر مدیریتی و وابستگی‌های شبکه را بررسی کنید.</div>

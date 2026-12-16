@@ -27,6 +27,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", s.auth(http.HandlerFunc(s.health)))
 	mux.Handle("GET /v1/tunnels", s.auth(http.HandlerFunc(s.listTunnels)))
+	mux.Handle("POST /v1/tunnels/{name}/check", s.auth(http.HandlerFunc(s.checkLink)))
 	mux.Handle("POST /v1/tunnels", s.auth(http.HandlerFunc(s.createTunnel)))
 	mux.Handle("DELETE /v1/tunnels/{name}", s.auth(http.HandlerFunc(s.deleteTunnel)))
 	mux.Handle("GET /v1/routes", s.auth(http.HandlerFunc(s.listRoutes)))
@@ -225,4 +226,13 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 
 func writeError(w http.ResponseWriter, code int, message string) {
 	writeJSON(w, code, map[string]string{"detail": message})
+}
+
+func (s *Server) checkLink(w http.ResponseWriter, r *http.Request) {
+	result, err := network.Check(r.Context(), s.runner, r.PathValue("name"))
+	if err != nil {
+		writeError(w, 422, "cannot check tunnel")
+		return
+	}
+	writeJSON(w, 200, result)
 }

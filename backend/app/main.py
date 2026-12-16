@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agent_client import AgentError, call_agent
 from app.config import settings
+from app.studio import router
 from app.database import get_session
 from app.models import AuditEvent, Node
 from app.schemas import NodeCreate, NodeCreated, NodeView, RouteCreate, TunnelCreate
@@ -146,7 +147,7 @@ def post_tunnel(
     try:
         return tunnel_create(session, node, request)
     except AgentError as exc:
-        code = 409 if "already exists" in str(exc) else 502
+        code = 409 if "conflicting" in str(exc) else 502
         if "rejected" in str(exc):
             code = 422
         raise HTTPException(status_code=code, detail=str(exc)) from exc
@@ -228,6 +229,8 @@ def get_node_metrics(
     except AgentError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+
+app.include_router(router)
 
 static_dir = Path(__file__).with_name("static")
 if static_dir.is_dir():

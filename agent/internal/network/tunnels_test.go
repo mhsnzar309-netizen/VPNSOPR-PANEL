@@ -20,7 +20,7 @@ func (r *recordingRunner) Run(_ context.Context, binary string, args ...string) 
 	if reflect.DeepEqual(call, []string{"ip", "-json", "-s", "-details", "link", "show"}) {
 		return []byte("[]"), nil
 	}
-	if reflect.DeepEqual(call, []string{"ip", "tunnel", "add", "gre0", "mode", "gre", "local", "192.0.2.1", "remote", "198.51.100.1"}) {
+	if reflect.DeepEqual(call, []string{"ip", "link", "set", "dev", "gre0", "mtu", "1400"}) {
 		return nil, errors.New("simulated iproute2 failure")
 	}
 	return nil, nil
@@ -136,5 +136,13 @@ func TestRouteValidationRejectsDefaultAndReservedTables(t *testing.T) {
 	base.Table = 254
 	if _, err := ValidateRoute(base); err == nil {
 		t.Fatal("expected reserved table rejection")
+	}
+}
+
+func TestPointToPointPeer(t *testing.T) {
+	for input, want := range map[string]string{"10.9.0.1/30": "10.9.0.2", "10.0.0.3/31": "10.0.0.2", "10.0.0.1/24": "", "192.0.2.1/30": "", "10.0.0.0/30": ""} {
+		if Peer(input) != want {
+			t.Fatal(input)
+		}
 	}
 }

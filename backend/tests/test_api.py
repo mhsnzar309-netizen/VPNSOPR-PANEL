@@ -234,3 +234,20 @@ def test_node_metrics_are_proxied_from_agent(
     response = client.get(f"/api/v1/nodes/{node['id']}/metrics", headers=admin_headers())
     assert response.status_code == 200
     assert response.json() == expected
+
+
+def test_studio_scopes_and_revocation(api_client):
+    client, sessions = api_client
+    def create(name):
+        result = client.post('/api/v1/resellers', json={'name':name}, headers=admin_headers())
+        return {'Authorization':'Bearer '+result.json()['token']}
+    one, two = create('one'), create('two')
+    data = {'name':'profile','config':{'outbounds':[{'protocol':'freedom'}]}}
+    key = client.post('/api/v1/profiles', json=data, headers=one).json()['id']
+    assert client.get('/api/v1/profiles/'+key, headers=one).json() == data['config']
+    assert client.get('/api/v1/profiles/'+key, headers=two).status_code == 404
+    assert client.delete('/api/v1/studio/'+key, headers=two).status_code == 404
+    assert client.get('/api/v1/nodes', headers=one).status_code == 401
+    actor = client.get('/api/v1/studio', headers=one).json()['actor']
+    assert client.delete('/api/v1/studio/'+actor, headers=admin_headers()).status_code == 200
+    assert client.get('/api/v1/studio', headers=one).status_code == 401

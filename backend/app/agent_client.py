@@ -1,3 +1,4 @@
+import ssl
 from typing import Any
 
 import httpx
@@ -20,15 +21,17 @@ def call_agent(node: Node, method: str, path: str, payload: dict[str, Any] | Non
     except RuntimeError as exc:
         raise AgentError("Node token cannot be decrypted") from exc
     try:
+        tls = ssl.create_default_context(cafile=cfg.agent_ca_file)
+        tls.load_cert_chain(cfg.master_client_cert_file, cfg.master_client_key_file)
         with httpx.Client(
             base_url=node.agent_url.rstrip("/"),
-            verify=cfg.agent_ca_file,
-            cert=(cfg.master_client_cert_file, cfg.master_client_key_file),
+            verify=tls,
+            trust_env=False,
             timeout=cfg.agent_timeout_seconds,
             headers={"Authorization": f"Bearer {token}"},
         ) as client:
             response = client.request(method, path, json=payload)
-    except (httpx.TimeoutException, httpx.TransportError) as exc:
+    except (OSError, httpx.TimeoutException, httpx.TransportError) as exc:
         raise AgentError("Agent connection failed") from exc
     if response.is_error:
         # Agent errors are intentionally normalized; command output may contain host details.
