@@ -1,0 +1,54 @@
+name: Fast Linux bundles
+on:
+  push:
+    branches: [main]
+    paths: ['agent/**', 'backend/**', 'frontend/**', '.github/workflows/fast.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pipx install uv
+      - working-directory: frontend
+        run: |
+          npm ci --no-audit
+          npm run build
+      - run: |
+          set -eu
+          GOARCH=${{ matrix.arch }} sh agent/build.sh
+          mkdir bundle
+          cp agent/dist/vpnsopr-agent agent/install.sh backend/alembic.ini bundle/
+          cp -r backend/app backend/migrations bundle/
+          cp -r frontend/dist bundle/app/static
+          uv python install 3.12
+          runtime=$(uv python find --managed-python 3.12)
+          cp -a "$(dirname "$(dirname "$(realpath "$runtime")")")" bundle/python
+          uv pip install --python bundle/python/bin/python3 --target bundle/lib --only-binary :all: fastapi 'uvicorn<1' 'sqlalchemy>=2,<3' 'alembic<2' 'cryptography>=43,<47' 'httpx>=0.27,<1'
+          mv bundle relocated
+          cd relocated
+          export PYTHONPATH=$PWD/lib
+          export DATABASE_URL=sqlite:////tmp/fast.db
+          python/bin/python3 -m alembic upgrade head
+          python/bin/python3 -c 'import app.main, uvicorn, ssl, sqlite3; assert app.main.static_dir.is_dir()'
+          tar czf ../vpnsopr-${{ matrix.arch }}.tgz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: vpnsopr-*.tgz
+          compression-level: 0
+          retention-days: 90
