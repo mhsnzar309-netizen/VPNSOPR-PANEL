@@ -1,0 +1,33 @@
+name: Check fast installation bundle
+on:
+  push:
+    branches: [main]
+    paths: ['install.sh', '.github/workflows/check-fast.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Time public download, integrity check, extraction, migrations and local API startup
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          root=$(mktemp -d)
+          tmp=$(mktemp -d)
+          arch=amd64
+          source <(sed -n '/^repo=/,/^need=()/p' install.sh)
+          (prepare_bundle)
+          cd "$root/runtime"
+          export PYTHONPATH="$PWD/lib"
+          export DATABASE_URL="sqlite:///$root/database.sqlite"
+          python/bin/python3 -m alembic upgrade head
+          python/bin/python3 -m uvicorn app.main:app --port 18271 &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl --retry 8 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:18271/healthz
+          curl -fsS http://127.0.0.1:18271/ -o /dev/null
+          echo "Bundle to HTTP ready in ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+          echo "Bundle to HTTP ready in ${SECONDS}s"

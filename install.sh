@@ -1,34 +1,77 @@
 #!/bin/bash
 set -Eeuo pipefail
+SECONDS=0
 umask 077
 [[ $EUID == 0 ]] || { echo 'Run with sudo bash'; exit 1; }
 source /etc/os-release
 [[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 || $VERSION_ID == 26.04 ) ]] || { echo 'Requires Ubuntu 22.04, 24.04 or 26.04'; exit 1; }
 root=/opt/vpnsopr
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y ca-certificates git openssl curl iproute2 wireguard-tools iputils-ping
-if ! command -v docker >/dev/null; then
-  packages=(docker.io)
-  if [[ $VERSION_ID == 26.04 ]]; then
-    packages+=(docker-cli docker-buildx)
-  fi
-  apt-get install -y "${packages[@]}"
+
+arch=$(dpkg --print-architecture)
+case "$arch" in
+  amd64|arm64) ;;
+  *) echo "Requires amd64 or arm64"; exit 1 ;;
+esac
+if [[ -d $root/src ]]; then
+  echo 'Existing Docker installation. Use install-source.sh to manage it.'
+  exit 1
 fi
-if [[ $VERSION_ID == 26.04 ]] && ! docker buildx version >/dev/null 2>&1; then
-  if dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null | grep -q 'install ok installed'; then
-    apt-get install -y docker-buildx-plugin
-  else
-    apt-get install -y docker-buildx
-  fi
-fi
-systemctl enable --now docker
-mkdir -p "$root"
+install -d -m 755 "$root"
 cd "$root"
 exec 9>install.lock
 flock -n 9 || exit 1
-if [[ ! -d src ]]; then
-  git clone --depth=1 https://github.com/mhsnzar309-netizen/VPNSOPR-PANEL.git src
+if [[ ! -f master.env && -e /etc/vpnsopr-agent.env ]]; then
+  echo "Existing agent detected"; exit 1
+fi
+tmp=$(mktemp -d "$root/.setup.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+repo=mhsnzar309-netizen/VPNSOPR-PANEL
+download() {
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 6 --max-time 90 "$1" -o "$2"
+}
+prepare_bundle() {
+  cd "$tmp"
+  download "https://api.github.com/repos/$repo/actions/workflows/fast.yml/runs?branch=main&status=success&event=push&per_page=1" run.json
+  run=$(python3 -c 'import json; print(int(json.load(open("run.json"))["workflow_runs"][0]["id"]))')
+  download "https://api.github.com/repos/$repo/actions/runs/$run/artifacts" info.json
+  read -r id digest < <(python3 - "$arch" <<'PY'
+import json,sys
+for entry in json.load(open("info.json"))["artifacts"]:
+    if entry["name"]=="linux-"+sys.argv[1] and not entry["expired"]:
+        print(int(entry["id"]),entry["digest"])
+        break
+PY
+  )
+  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+  download "https://nightly.link/$repo/actions/artifacts/$id.zip" app.zip
+  echo "${digest#sha256:}  app.zip" | sha256sum -c -
+  mkdir extracted
+  python3 -m zipfile -e app.zip .
+  tar --no-same-owner -xzf "vpnsopr-$arch.tgz" -C extracted
+  chmod -R a+rX extracted
+  test -x extracted/python/bin/python3
+  test -x extracted/vpnsopr-agent
+  mv extracted "$root/runtime"
+}
+need=()
+for spec in ip:iproute2 ping:iputils-ping wg:wireguard-tools openssl:openssl python3:python3 runuser:util-linux; do
+  command -v "${spec%:*}" >/dev/null || need+=("${spec#*:}")
+done
+packages() {
+  if ! apt-get install -y --no-install-recommends "${need[@]}"; then
+    apt-get update -qq
+    apt-get install -y --no-install-recommends "${need[@]}"
+  fi
+}
+if ! command -v python3 >/dev/null; then packages; need=(); fi
+if [[ ! -d runtime ]]; then
+  prepare_bundle </dev/null &
+  job=$!
+  if (( ${#need[@]} )); then packages </dev/null; fi
+  wait "$job" || { echo 'Fast bundle unavailable. See install-source.sh in the README.'; exit 1; }
+elif (( ${#need[@]} )); then
+  packages </dev/null
 fi
 install -d -m 700 data pki
 if [[ ! -f master.env ]]; then
@@ -36,10 +79,10 @@ if [[ ! -f master.env ]]; then
   {
     echo "ADMIN_API_TOKEN=$(openssl rand -hex 32)"
     echo "NODE_TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr '+/' '-_')"
-    echo DATABASE_URL=sqlite:////data/panel.db
-    echo MASTER_AGENT_CA_FILE=/cert/ca.crt
-    echo MASTER_CLIENT_CERT_FILE=/cert/master.crt
-    echo MASTER_CLIENT_KEY_FILE=/cert/master.key
+    echo DATABASE_URL=sqlite:////opt/vpnsopr/data/panel.db
+    echo MASTER_AGENT_CA_FILE=/opt/vpnsopr/cert/ca.crt
+    echo MASTER_CLIENT_CERT_FILE=/opt/vpnsopr/cert/master.crt
+    echo MASTER_CLIENT_KEY_FILE=/opt/vpnsopr/cert/master.key
     echo AGENT_REQUEST_TIMEOUT_SECONDS=30
   } >master.env.tmp
   mv master.env.tmp master.env
@@ -61,16 +104,6 @@ done
 cd "$root"
 install -d -m 700 cert
 cp pki/{ca.crt,panel.crt,panel.key,master.crt,master.key} cert/
-if ! docker image inspect vpnsopr:local >/dev/null 2>&1; then
-  if docker buildx version >/dev/null 2>&1; then
-    DOCKER_BUILDKIT=1 docker build --secret id=ca,src=/etc/ssl/certs/ca-certificates.crt -t vpnsopr:local -f src/backend/Dockerfile src
-  else
-    sed 's|--mount=type=secret,id=ca ||g' src/backend/Dockerfile | DOCKER_BUILDKIT=0 docker build -t vpnsopr:local -f - src
-  fi
-fi
-if [[ ! -x src/agent/dist/vpnsopr-agent ]]; then
-  docker run --rm --network none -e GOARCH="$(dpkg --print-architecture)" -e GOMAXPROCS=1 -e GOMEMLIMIT=350MiB -v "$root/src/agent:/src" -w /src golang:1.25-alpine sh build.sh
-fi
 if [[ ! -f /etc/vpnsopr-agent.env ]]; then
   {
     echo VPNSOPR_LISTEN_ADDR=127.0.0.1:9443
@@ -81,11 +114,22 @@ if [[ ! -f /etc/vpnsopr-agent.env ]]; then
     echo GOMEMLIMIT=64MiB
   } >/etc/vpnsopr-agent.env
 fi
-bash src/agent/install.sh
-systemctl restart vpnsopr-agent
-opts=(--network host --env-file "$root/master.env" -v "$root/data:/data" -v "$root/cert:/cert:ro" --cap-drop ALL --security-opt no-new-privileges --memory 384m)
-if ! docker container inspect vpnsopr-master >/dev/null 2>&1; then
-  docker run --rm -i "${opts[@]}" --env-file /etc/vpnsopr-agent.env vpnsopr:local python - <<'PY'
+
+if ! id vpnsopr-master >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --home-dir "$root/data" --shell /usr/sbin/nologin vpnsopr-master
+fi
+chown vpnsopr-master:vpnsopr-master data
+chgrp vpnsopr-master cert cert/*
+chmod 750 cert
+chmod 640 cert/*
+bash runtime/install.sh "$root/runtime/vpnsopr-agent" </dev/null
+(
+  cd runtime
+  set -a
+  source ../master.env
+  VPNSOPR_AGENT_TOKEN=$(sed -n "s/^VPNSOPR_AGENT_TOKEN=//p" /etc/vpnsopr-agent.env)
+  set +a
+  runuser -u vpnsopr-master -- env PYTHONPATH="$root/runtime/lib" PYTHONDONTWRITEBYTECODE=1 python/bin/python3 - <<'PY'
 import os
 from alembic.config import Config
 from alembic.command import upgrade
@@ -98,11 +142,32 @@ with SessionLocal() as db:
         db.add(Node(name='local',agent_url='https://127.0.0.1:9443',agent_token_ciphertext=_fernet().encrypt(os.environ['VPNSOPR_AGENT_TOKEN'].encode()).decode()))
         db.commit()
 PY
-  docker run -d --name vpnsopr-master --restart unless-stopped "${opts[@]}" vpnsopr:local uvicorn app.main:app --host 0.0.0.0 --port 8443 --ssl-keyfile /cert/panel.key --ssl-certfile /cert/panel.crt
-else
-  docker start vpnsopr-master
-fi
-curl --retry 10 --retry-connrefused --retry-delay 2 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz
+)
+cat >/etc/systemd/system/vpnsopr-master.service <<'UNIT'
+[Unit]
+Description=VPNSOPR Master
+After=network-online.target vpnsopr-agent.service
+[Service]
+User=vpnsopr-master
+WorkingDirectory=/opt/vpnsopr/runtime
+EnvironmentFile=/opt/vpnsopr/master.env
+Environment=PYTHONPATH=/opt/vpnsopr/runtime/lib
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/vpnsopr/runtime/python/bin/python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8443 --ssl-keyfile /opt/vpnsopr/cert/panel.key --ssl-certfile /opt/vpnsopr/cert/panel.crt
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/vpnsopr/data
+MemoryMax=384M
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now vpnsopr-master
+curl --retry 10 --retry-connrefused --retry-delay 1 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz
 curl --cacert cert/ca.crt -fsS https://127.0.0.1:8443/ -o /dev/null
 sed -n 's/^VPNSOPR_AGENT_TOKEN=/Authorization: Bearer /p' /etc/vpnsopr-agent.env | curl -H @- --cert cert/master.crt --key cert/master.key --cacert cert/ca.crt -fsS https://127.0.0.1:9443/v1/metrics -o /dev/null
 echo
@@ -111,3 +176,4 @@ openssl x509 -in cert/panel.crt -noout -fingerprint -sha256
 echo 'Admin token: sudo cat /opt/vpnsopr/login'
 sed -n 's/^ADMIN_API_TOKEN=//p' master.env >login
 if [[ -t 1 ]]; then cat login; fi
+echo "Ready in ${SECONDS}s"
