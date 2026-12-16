@@ -73,8 +73,10 @@ Agent باید با capability محدود `CAP_NET_ADMIN` اجرا شود تا `
 ```sh
 cd agent
 go test ./...
-go build -o dist/vpnsopr-agent ./cmd/vpnsopr-agent
+./build.sh
 ```
+
+اسکریپت پیش‌فرض یک باینری فشردهٔ Linux/amd64 و بدون وابستگی C می‌سازد؛ برای ARM64 از `GOARCH=arm64 ./build.sh` استفاده کنید.
 
 ## عملیات تونل
 
