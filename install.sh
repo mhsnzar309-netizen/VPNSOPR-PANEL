@@ -112,13 +112,22 @@ tmp=$(mktemp -d "$root/.setup.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 repo=mhsnzar309-netizen/VPNSOPR-PANEL
 download() {
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 6 --max-time 90 "$1" -o "$2"
+  local host=${1#https://}
+  echo "Downloading $2 from ${host%%/*} ..." >&2
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time "$3" "$1" -o "$2"
 }
-prepare_bundle() {
-  cd "$tmp"
-  download "https://api.github.com/repos/$repo/actions/workflows/fast.yml/runs?branch=main&status=success&event=push&per_page=1" run.json
-  run=$(python3 -c 'import json; print(int(json.load(open("run.json"))["workflow_runs"][0]["id"]))')
-  download "https://api.github.com/repos/$repo/actions/runs/$run/artifacts" info.json
+# Verified main push, fast.yml run 49863414583. Used when API access fails.
+known_bundle() {
+  case "$arch" in
+    amd64) id=17030172076; digest=sha256:c8ca2b44677b7a0ad4ec276b0009b4f999526f77b580a53c1e0f39bc0613ada2 ;;
+    arm64) id=17030880015; digest=sha256:d7714118201abdeb414f6bdee5291b7ba978d9f7903e9259deb849b2e9faf047 ;;
+  esac
+}
+latest_bundle() {
+  local run
+  download "https://api.github.com/repos/$repo/actions/workflows/fast.yml/runs?branch=main&status=success&event=push&per_page=1" run.json 30 || return 1
+  run=$(python3 -c 'import json; print(int(json.load(open("run.json"))["workflow_runs"][0]["id"]))') || return 1
+  download "https://api.github.com/repos/$repo/actions/runs/$run/artifacts" info.json 30 || return 1
   read -r id digest < <(python3 - "$arch" <<'PY'
 import json,sys
 for entry in json.load(open("info.json"))["artifacts"]:
@@ -126,10 +135,29 @@ for entry in json.load(open("info.json"))["artifacts"]:
         print(int(entry["id"]),entry["digest"])
         break
 PY
-  )
-  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
-  download "https://nightly.link/$repo/actions/artifacts/$id.zip" app.zip
-  echo "${digest#sha256:}  app.zip" | sha256sum -c -
+  ) || return 1
+  [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+}
+prepare_bundle() {
+  local id digest
+  cd "$tmp"
+  if [[ -n ${VPNSOPR_BUNDLE:-} || ${VPNSOPR_PINNED:-0} == 1 ]]; then
+    known_bundle
+  elif ! latest_bundle; then
+    echo 'GitHub metadata unavailable. Trying verified build 49863414583.' >&2
+    known_bundle
+  fi
+  if [[ -n ${VPNSOPR_BUNDLE:-} ]]; then
+    [[ $VPNSOPR_BUNDLE == /* && -f $VPNSOPR_BUNDLE ]] || { echo 'Expected absolute ZIP file path.' >&2; return 1; }
+    cp -- "$VPNSOPR_BUNDLE" app.zip
+  else
+    download "https://nightly.link/$repo/actions/artifacts/$id.zip" app.zip 300 ||
+      download "https://nightly.link/$repo/workflows/fast.yml/main/linux-$arch.zip" app.zip 300 || {
+        echo "Download failed. See README for local linux-$arch.zip installation." >&2
+        return 1
+      }
+  fi
+  echo "${digest#sha256:}  app.zip" | sha256sum -c - || { echo 'Invalid ZIP checksum. Installation stopped.' >&2; return 1; }
   mkdir extracted
   python3 -m zipfile -e app.zip .
   tar --no-same-owner -xzf "vpnsopr-$arch.tgz" -C extracted
