@@ -34,7 +34,7 @@ if flock -n -E 75 9; then
 else
   rc=$?
   [[ $rc == 75 ]] || { echo "flock failed ($rc)" >&2; exit "$rc"; }
-  if [[ -s cert/ca.crt ]] && curl --max-time 3 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz >/dev/null 2>&1; then
+  if [[ -s cert/ca.crt ]] && curl --noproxy '*' --max-time 3 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz >/dev/null 2>&1; then
     echo 'Existing panel API is responding on HTTPS port 8443. Installer lock is busy. No changes made.'
     [[ ! -s login ]] || echo 'Admin token: sudo cat /opt/vpnsopr/login'
     exit 0
@@ -54,18 +54,29 @@ else
 fi
 # Bash saves the open lock descriptor for the group and closes it on exec.
 {
+panel_port=8443
+save_login() {
+  local file
+  file=$(mktemp "$root/.login.XXXXXXXX")
+  sed -n 's/^ADMIN_API_TOKEN=//p' master.env >"$file"
+  [[ -s $file ]] || { rm -f "$file"; echo 'Missing ADMIN_API_TOKEN in master.env' >&2; return 1; }
+  mv -fT "$file" "$root/login"
+}
 show_panel() {
-  local address
+  local address url="https://127.0.0.1:$panel_port"
   address=$(ip -4 -o addr show scope global | awk 'NR==1{split($4,a,"/"); print a[1]}')
-  curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 --cacert cert/ca.crt -fsS https://127.0.0.1:8443/healthz
-  curl --cacert cert/ca.crt --max-time 5 -fsS https://127.0.0.1:8443/ -o /dev/null
-  sed -n 's/^VPNSOPR_AGENT_TOKEN=/Authorization: Bearer /p' /etc/vpnsopr-agent.env | curl -H @- --cert cert/master.crt --key cert/master.key --cacert cert/ca.crt --max-time 10 -fsS https://127.0.0.1:9443/v1/metrics -o /dev/null
+  echo "Checking panel TLS on port $panel_port"
+  curl --noproxy '*' --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 --cacert cert/ca.crt -fsS "$url/healthz" || {
+    echo "Check the listener on $panel_port and journalctl -u vpnsopr-master" >&2
+    ss -ltnp "sport = :$panel_port" >&2 || true
+    return 1
+  }
+  curl --noproxy '*' --cacert cert/ca.crt --max-time 5 -fsS "$url/" -o /dev/null
   echo
-  echo "https://${address:-127.0.0.1}:8443/"
+  echo 'Checking agent TLS on port 9443'
+  sed -n 's/^VPNSOPR_AGENT_TOKEN=/Authorization: Bearer /p' /etc/vpnsopr-agent.env | curl --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 -H @- --cert cert/master.crt --key cert/master.key --cacert cert/ca.crt --max-time 10 -fsS https://127.0.0.1:9443/v1/metrics -o /dev/null
+  echo "https://${address:-127.0.0.1}:$panel_port/"
   openssl x509 -in cert/panel.crt -noout -fingerprint -sha256
-  sed -n 's/^ADMIN_API_TOKEN=//p' master.env >login.tmp
-  test -s login.tmp
-  mv -f login.tmp login
   echo 'Admin token: sudo cat /opt/vpnsopr/login'
   echo "Ready in ${SECONDS}s"
 }
@@ -88,6 +99,7 @@ if [[ -d src || $legacy == 1 ]]; then
       if [[ $(docker inspect -f '{{.State.Status}}' vpnsopr-master) != running ]]; then
         docker start vpnsopr-master
       fi
+      save_login
       show_panel
       exit 0
     fi
@@ -193,19 +205,48 @@ if [[ ! -f master.env ]]; then
   } >master.env.tmp
   mv master.env.tmp master.env
 fi
+save_login
 address=$(ip -4 -o addr show scope global | awk 'NR==1{split($4,a,"/"); print a[1]}')
 address=${address:-127.0.0.1}
 cd pki
 if [[ ! -s ca.crt ]]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=VPNSOPR-CA -keyout ca.key -out ca.crt
 fi
+repair_cert() {
+  local name=$1
+  # Only renew locally issued server leaves, keeping the key and CA.
+  [[ $(openssl x509 -in "$name.crt" -noout -subject -nameopt RFC2253) == "subject=CN=$name" &&
+     $(openssl x509 -in ca.crt -noout -subject -nameopt RFC2253) == "subject=CN=VPNSOPR-CA" &&
+     -s $name.key && -s ca.key ]] &&
+    openssl verify -no_check_time -CAfile ca.crt "$name.crt" >/dev/null || {
+      echo "Cannot renew unmanaged $name.crt. Check its issuer and IP SAN." >&2
+      return 1
+    }
+  local backup
+  backup=$(mktemp -d "$root/backup.XXXXXXXX")
+  cp -p "$name.crt" "$backup/"
+  echo "Saved $name.crt in $backup before local TLS repair"
+}
 for name in master agent panel; do
-  [[ -s $name.crt ]] && continue
+  if [[ -s $name.crt ]]; then
+    [[ $name != master ]] || continue
+    if openssl verify -CAfile ca.crt -purpose sslserver -verify_ip 127.0.0.1 "$name.crt" >/dev/null 2>&1; then
+      continue
+    fi
+    repair_cert "$name"
+  fi
   usage=serverAuth
   [[ $name != master ]] || usage=clientAuth
-  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" -keyout "$name.key" -out "$name.csr"
-  printf 'extendedKeyUsage=%s\nsubjectAltName=IP:127.0.0.1,IP:%s\n' "$usage" "$address" >extensions
-  openssl x509 -req -in "$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile extensions -out "$name.crt"
+  if [[ ! -s $name.key ]]; then
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$name.key"
+  fi
+  openssl req -new -key "$name.key" -subj "/CN=$name" -out "$tmp/$name.csr"
+  printf '[leaf]\nextendedKeyUsage=%s\nsubjectAltName=IP:127.0.0.1,IP:%s\n' "$usage" "$address" >"$tmp/extensions"
+  openssl x509 -req -in "$tmp/$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile "$tmp/extensions" -extensions leaf -out "$tmp/$name.crt"
+  if [[ $name != master ]]; then
+    openssl verify -CAfile ca.crt -purpose sslserver -verify_ip 127.0.0.1 "$tmp/$name.crt"
+  fi
+  mv "$tmp/$name.crt" "$name.crt"
 done
 cd "$root"
 install -d -m 700 cert
@@ -231,6 +272,7 @@ chgrp vpnsopr-master cert cert/*
 chmod 750 cert
 chmod 640 cert/*
 bash runtime/install.sh "$root/runtime/vpnsopr-agent" </dev/null
+systemctl restart vpnsopr-agent
 (
   cd runtime
   set -a
@@ -255,7 +297,15 @@ with SessionLocal() as db:
         db.commit()
 PY
 )
-cat >/etc/systemd/system/vpnsopr-master.service <<'UNIT'
+unit=/etc/systemd/system/vpnsopr-master.service
+if [[ -f $unit ]]; then
+  saved=$(sed -n 's|^ExecStart=/opt/vpnsopr/runtime/python/bin/python3 .* --port \([0-9]*\) .*|\1|p' "$unit")
+  panel_port=${saved:-8443}
+fi
+panel_port=${VPNSOPR_PORT:-$panel_port}
+[[ $panel_port =~ ^[1-9][0-9]{3,4}$ ]] && (( panel_port >= 1024 && panel_port <= 65535 && panel_port != 9443 )) ||
+  { echo 'Invalid VPNSOPR_PORT'; exit 1; }
+cat >"$tmp/master.service" <<'UNIT'
 [Unit]
 Description=VPNSOPR Master
 After=network-online.target vpnsopr-agent.service
@@ -265,7 +315,7 @@ WorkingDirectory=/opt/vpnsopr/runtime
 EnvironmentFile=/opt/vpnsopr/master.env
 Environment=PYTHONPATH=/opt/vpnsopr/runtime/lib
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/vpnsopr/runtime/python/bin/python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8443 --ssl-keyfile /opt/vpnsopr/cert/panel.key --ssl-certfile /opt/vpnsopr/cert/panel.crt
+ExecStart=/opt/vpnsopr/runtime/python/bin/python3 -m uvicorn app.main:app --host 0.0.0.0 --port @PORT@ --ssl-keyfile /opt/vpnsopr/cert/panel.key --ssl-certfile /opt/vpnsopr/cert/panel.crt
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true
@@ -277,7 +327,10 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 UNIT
+sed "s/@PORT@/$panel_port/" "$tmp/master.service" >"$unit"
+chmod 644 "$unit"
 systemctl daemon-reload
-systemctl enable --now vpnsopr-master
+systemctl enable vpnsopr-master
+systemctl restart vpnsopr-master
 show_panel
 } 9>&-
